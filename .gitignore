@@ -1,0 +1,17 @@
+# 严格忽略本地登录态、模型缓存与大体积媒体文件，防止隐私泄露
+profile/
+.auto-video-remake/
+vocal_models/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+outputs/
+tmp/
+.DS_Store
+Thumbs.db

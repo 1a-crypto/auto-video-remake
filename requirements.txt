@@ -1,0 +1,3 @@
+playwright>=1.45.0
+pillow>=10.0.0
+audio-separator>=0.20.0
