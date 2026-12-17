@@ -19,7 +19,7 @@ description: 视频反推全自动出片工作流（auto-video-remake · V6 全�
       > 1. **触发方式**：直接把**原视频**（或本地路径）发给我，说一句「视频重构 / 全自动复刻视频 / 全自动反推」即可立即全自动开跑；
       > 2. **建议一并提供的素材**（可全部直接拖进来）：原视频（必发）+ 你的角色图 / 产品图 / 分镜图（可选）+ 自供音色音频（可选，不给且同性别时会自动从原片剥离 ≤15 秒纯净人声）；
       > 3. **模型与分辨率**：默认 **Seedance 2.5 + 480p**；想换 **万象 3.0**、**happywan-prime**（支持 45 秒 / 70 素材）或 **720p / 1080p**，发素材时顺嘴说一句即可；
-      > 4. **首次上画布**：首次运行会提示双击批处理在 Edge 登录一次 `wp.quantv.com`，登录一次后永久免登全自动出片。
+      > 4. **首次上画布**：首次运行若未登录，我会自动为你拉起本机 Edge 登录窗口（或在提示时双击批处理），登录一次 `wp.quantv.com` 后关闭该窗口即可，之后永久免登全自动出片。
   - **若用户直接把视频和素材一起发过来** → **不发上手提醒，直接跳过引导进入第 1 步全自动开跑**（但若第 1 步读取视频时发现当前模型根本无法原生看片听声，必须立即暂停并提示用户切换全模态模型，绝不瞎编脚本浪费积分）。
 - **触发**：用户表达“视频重构 / 全自动反推 / 全自动复刻这条视频 / 跑 V6 全自动重构”意向时立即执行；仅闲聊不触发。
   - 若还没发视频 → 只回一句：「把原视频发我（有角色图 / 产品图 / 分镜图 / 自供音色音频也一并给；默认 Seedance 2.5 + 480p，要换万象 3.0 / happywan-prime 或 720p/1080p 直接说一声）」，不讲流程废话。
@@ -321,7 +321,16 @@ description: 视频反推全自动出片工作流（auto-video-remake · V6 全�
 
 ### 4.1 V6 全自动执行命令（多段同画布并发生成 + 自动下载 + 自动拼接）
 - **脚本位置**：`<SKILL_DIR>/scripts/wp_canvas_v6.py`
-- **登录目录**：`%USERPROFILE%\.auto-video-remake\profile（自动复用已有登录态）`（若报 `NEED_LOGIN`，提示用户双击 `<SKILL_DIR>/scripts/login_wp_canvas.bat` 在弹出的 Edge 完成一次登录并关闭窗口，用户回复「好了」后重跑即可）。
+- **登录目录与 `NEED_LOGIN` 自动拉起浏览器规范（防空格拆断 & 防子进程回收）**：
+  - 登录目录：优先 `<SKILL_DIR>/scripts/ 与本地登录目录profile`（若存在），否则 `%USERPROFILE%\.auto-video-remake\profile`（下文记为 `<PROFILE_DIR>`）
+  - 若脚本返回 `NEED_LOGIN`（首次使用或登录态过期），**由 AI 直接用 `Start-Process` + 整串参数 + `-Wait` 且开启常驻模式（`IsDaemon: true`）拉起本机 Edge 登录窗口**（严禁传参数数组以免路径空格拆断，严禁不加 `IsDaemon: true` 与 `-Wait` 以免命令结束瞬间 Windows Job Object 自动回收杀掉 Edge 窗口）：
+    ```powershell
+    Start-Process -FilePath "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" `
+      -ArgumentList '--user-data-dir="<PROFILE_DIR>" --new-window --no-first-run "https://wp.quantv.com/dashboard"' `
+      -Wait
+    ```
+    *(若电脑未装 Edge，改用 `C:\Program Files\Google\Chrome\Application\chrome.exe`。)*
+  - 拉起后在对话窗口提醒用户：「已为你弹出 Edge 登录窗口，请登录 `wp.quantv.com` 后**手动关闭该 Edge 窗口**并回复我『好了』；若桌面未看到窗口，可双击 `<SKILL_DIR>/scripts/login_wp_canvas.bat` 或按 `Win+R` 粘贴启动命令。」待用户关闭窗口回复后，立即重跑上画布命令即可。
 - **直接执行命令**：
   ```powershell
   python "<SKILL_DIR>/scripts/wp_canvas_v6.py" "<输出根目录>/<全局序号>视频反推-<品名>" --auto-generate --download-dir "<输出根目录>/<全局序号>视频反推-<品名>\成片" --concat-out "<输出根目录>/<全局序号>视频反推-<品名>\成片\完整成片.mp4"
