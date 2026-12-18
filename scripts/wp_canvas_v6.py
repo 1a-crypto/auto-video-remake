@@ -17,12 +17,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from playwright.sync_api import sync_playwright, Page, TimeoutError as PwTimeoutError
 
@@ -690,6 +691,57 @@ def wait_and_download_results(
     return [downloaded_map[i] for i in range(1, total + 1)]
 
 
+def clone_profile_for_run(master_profile: Path) -> Tuple[Path, Optional[Path]]:
+    """
+    为本次进程克隆一份轻量独立登录态分身目录（只复制核心 Cookie / Local Storage / Local State，
+    跳过大体积缓存与文件锁），支持 5-6 个对话同时并发打开画布、共享已登录状态且完全不抢文件锁。
+    返回 (实际使用的 profile_dir, 需在结束时清理的 temp_dir 或 None)。
+    """
+    if not master_profile.exists() or not (master_profile / "Default").exists():
+        return master_profile, None
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"wp_prof_{os.getpid()}_"))
+    lock_names = {"SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile", "LOCK", "LOCK.tmp"}
+    skip_dirs = {
+        "Cache", "Code Cache", "GPUCache", "GrShaderCache", "GraphiteDawnCache",
+        "ShaderCache", "Crashpad", "BrowserMetrics", "Service Worker", "OptimizationGuidePredictionModels",
+    }
+
+    def copy_safe(src_item: Path, dst_item: Path):
+        if src_item.name in lock_names:
+            return
+        try:
+            if src_item.is_dir():
+                if src_item.name in skip_dirs:
+                    return
+                dst_item.mkdir(parents=True, exist_ok=True)
+                for child in src_item.iterdir():
+                    copy_safe(child, dst_item / child.name)
+            elif src_item.is_file():
+                dst_item.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_item, dst_item)
+        except Exception:
+            # 忽略极个别正在被其他进程占用的非核心文件
+            pass
+
+    # 复制根目录关键状态文件（Local State 含 Windows DPAPI 密钥，确保 Cookie 可正常解密）
+    for root_name in ("Local State", "First Run"):
+        f = master_profile / root_name
+        if f.is_file():
+            copy_safe(f, tmp_dir / root_name)
+
+    # 复制 Default 下核心登录与存储目录
+    src_def = master_profile / "Default"
+    dst_def = tmp_dir / "Default"
+    dst_def.mkdir(parents=True, exist_ok=True)
+    for item_name in ("Network", "Local Storage", "Session Storage", "IndexedDB", "Preferences", "Secure Preferences", "Web Data"):
+        item = src_def / item_name
+        if item.exists():
+            copy_safe(item, dst_def / item_name)
+
+    return tmp_dir, tmp_dir
+
+
 def launch_browser_context(p, profile_dir: Path, headless: bool = True):
     profile_dir.mkdir(parents=True, exist_ok=True)
     for channel in ["msedge", "chrome", None]:
@@ -737,7 +789,11 @@ def main():
         parser.print_help()
         sys.exit(1)
 
-    profile_dir = resolve_profile_dir()
+    master_profile = resolve_profile_dir()
+    run_profile, temp_profile_to_clean = clone_profile_for_run(master_profile)
+    if temp_profile_to_clean:
+        print(f"[OK] 已创建多开隔离登录分身（母盘: {master_profile}）", flush=True)
+
     target_dir = Path(args.target_dir).resolve()
     segments = collect_segments(target_dir)
     print(f"[INFO] 共识别到 {len(segments)} 组画布任务: {[s[0] for s in segments]}", flush=True)
@@ -750,55 +806,59 @@ def main():
     auth_headers: dict = {}
     intercepted_urls: List[str] = []
     active_kind = ["video"]
-    with sync_playwright() as p:
-        ctx = launch_browser_context(p, profile_dir, headless=not args.headed)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    try:
+        with sync_playwright() as p:
+            ctx = launch_browser_context(p, run_profile, headless=not args.headed)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
-        # 自动捕获页面自身发往 /models-api/ 的鉴权请求头
-        def capture_auth(req):
-            if "/models-api/" in req.url and "authorization" in req.headers:
-                auth_headers["authorization"] = req.headers["authorization"]
+            # 自动捕获页面自身发往 /models-api/ 的鉴权请求头
+            def capture_auth(req):
+                if "/models-api/" in req.url and "authorization" in req.headers:
+                    auth_headers["authorization"] = req.headers["authorization"]
 
-        # 通道 A：实时拦截页面收到的 /models-api/ JSON 响应，第一时间捕获 /gen_ 成品直链
-        def capture_gen_response(resp):
-            try:
-                if "/models-api/" in resp.url and resp.status == 200 and "json" in (resp.headers.get("content-type") or ""):
-                    body = resp.json()
-                    for u in _extract_gen_urls_from_obj(body, active_kind[0]):
-                        if u not in intercepted_urls:
-                            intercepted_urls.append(u)
-            except Exception:
-                pass
+            # 通道 A：实时拦截页面收到的 /models-api/ JSON 响应，第一时间捕获 /gen_ 成品直链
+            def capture_gen_response(resp):
+                try:
+                    if "/models-api/" in resp.url and resp.status == 200 and "json" in (resp.headers.get("content-type") or ""):
+                        body = resp.json()
+                        for u in _extract_gen_urls_from_obj(body, active_kind[0]):
+                            if u not in intercepted_urls:
+                                intercepted_urls.append(u)
+                except Exception:
+                    pass
 
-        page.on("request", capture_auth)
-        page.on("response", capture_gen_response)
+            page.on("request", capture_auth)
+            page.on("response", capture_gen_response)
 
-        ensure_logged_in(page, profile_dir)
-        canvas_url = create_blank_canvas(page, main_canvas_name)
-        target_titles, detected_kind = paste_merged_groups(page, segments)
-        active_kind[0] = detected_kind
-        intercepted_urls.clear()
+            ensure_logged_in(page, master_profile)
+            canvas_url = create_blank_canvas(page, main_canvas_name)
+            target_titles, detected_kind = paste_merged_groups(page, segments)
+            active_kind[0] = detected_kind
+            intercepted_urls.clear()
 
-        for idx, ((seg_name, txt_path, imgs, audios), target_title) in enumerate(zip(segments, target_titles), start=1):
-            print(f"\n--- [{idx}/{len(segments)}] 装配第 {idx} 组: {seg_name} ({len(imgs)}图, {len(audios)}音) ---", flush=True)
-            assemble_and_optionally_submit(page, imgs, audios, target_title, auto_generate=args.auto_generate)
+            for idx, ((seg_name, txt_path, imgs, audios), target_title) in enumerate(zip(segments, target_titles), start=1):
+                print(f"\n--- [{idx}/{len(segments)}] 装配第 {idx} 组: {seg_name} ({len(imgs)}图, {len(audios)}音) ---", flush=True)
+                assemble_and_optionally_submit(page, imgs, audios, target_title, auto_generate=args.auto_generate)
 
-        print(f"\nCANVAS_READY | {main_canvas_name} | {len(segments)}组 | {canvas_url}", flush=True)
+            print(f"\nCANVAS_READY | {main_canvas_name} | {len(segments)}组 | {canvas_url}", flush=True)
 
-        if args.auto_generate and args.download_dir:
-            timeout_sec = args.timeout or (240 if detected_kind == "image" else 900)
-            downloaded_files = wait_and_download_results(
-                page,
-                canvas_url=canvas_url,
-                target_titles=target_titles,
-                detected_kind=detected_kind,
-                download_dir=Path(args.download_dir).resolve(),
-                timeout_sec=timeout_sec,
-                auth_headers=auth_headers,
-                intercepted_urls=intercepted_urls,
-            )
+            if args.auto_generate and args.download_dir:
+                timeout_sec = args.timeout or (240 if detected_kind == "image" else 900)
+                downloaded_files = wait_and_download_results(
+                    page,
+                    canvas_url=canvas_url,
+                    target_titles=target_titles,
+                    detected_kind=detected_kind,
+                    download_dir=Path(args.download_dir).resolve(),
+                    timeout_sec=timeout_sec,
+                    auth_headers=auth_headers,
+                    intercepted_urls=intercepted_urls,
+                )
 
-        ctx.close()
+            ctx.close()
+    finally:
+        if temp_profile_to_clean and temp_profile_to_clean.exists():
+            shutil.rmtree(temp_profile_to_clean, ignore_errors=True)
 
     if downloaded_files and args.split_grid:
         split_dir = Path(args.download_dir).resolve() / "单图拆分"
