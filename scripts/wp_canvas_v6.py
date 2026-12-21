@@ -293,9 +293,9 @@ def paste_merged_groups(page: Page, segments: List[Tuple[str, Path, List[Path], 
         )
         total_refs = 1 + len(imgs) + len(audios)
         if video_model_id == "cmt6sesgp42l0u3d02qsbdist" and total_refs > 10:
-            raise ValueError(f"万象 3.0 单节点参考素材上限为 10 个，第 {group_idx} 组共 {total_refs} 个，请改用 Seedance 2.5 / happywan 或拆减素材！")
-        if video_model_id == "cmsy1f45p04ueps1w2xysub04" and total_refs > 30:
-            raise ValueError(f"Seedance 2.5 单节点参考素材上限为 30 个，第 {group_idx} 组共 {total_refs} 个，请改用 happywan 或拆减素材！")
+            raise ValueError(f"万象 3.0 单节点参考素材上限为 10 个，第 {group_idx} 组共 {total_refs} 个，请改用 Seedance 2.5 Flash / Seedance 2.5 / happywan 或拆减素材！")
+        if video_model_id in ("cmww1t5jitdhtwn2u9pq330d0", "cmsy1f45p04ueps1w2xysub04") and total_refs > 30:
+            raise ValueError(f"Seedance 2.5 / 2.5 Flash 单节点参考素材上限为 30 个，第 {group_idx} 组共 {total_refs} 个，请改用 happywan 或拆减素材！")
         if video_model_id == "cmxfp31j90omzurwqjkh7y2ac" and total_refs > 70:
             raise ValueError(f"happywan 单节点参考素材上限为 70 个，第 {group_idx} 组共 {total_refs} 个，请拆减素材！")
 
